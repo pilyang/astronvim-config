@@ -1,3 +1,30 @@
+-- Python buffers get exactly one type checker: the one the project configures.
+-- ty is the default; basedpyright only when the project root configures it and not ty.
+local root_markers =
+  { "ty.toml", "pyrightconfig.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", ".git" }
+
+local function type_checker_root(server)
+  return function(bufnr, on_dir)
+    local root = vim.fs.root(bufnr, root_markers)
+    local checker = "ty"
+    if root and vim.fn.filereadable(root .. "/ty.toml") == 0 then
+      local pyproject = vim.fn.filereadable(root .. "/pyproject.toml") == 1
+          and "\n" .. table.concat(vim.fn.readfile(root .. "/pyproject.toml"), "\n")
+        or ""
+      if not pyproject:find "\n%[tool%.ty[%].]" then
+        if
+          vim.fn.filereadable(root .. "/pyrightconfig.json") == 1
+          or pyproject:find "\n%[tool%.basedpyright[%].]"
+          or pyproject:find "\n%[tool%.pyright[%].]"
+        then
+          checker = "basedpyright"
+        end
+      end
+    end
+    if checker == server then on_dir(root) end
+  end
+end
+
 return {
   {
     "AstroNvim/astrolsp",
@@ -6,7 +33,18 @@ return {
     opts = {
       ---@diagnostic disable: missing-fields
       config = {
+        ty = {
+          root_dir = type_checker_root "ty",
+          -- prefer the project's pinned ty so editor diagnostics match its CLI,
+          -- but only run a workspace binary from a root trusted via `vim.secure` (asks once per root)
+          cmd = function(dispatchers, config)
+            local ty = config.root_dir and config.root_dir .. "/.venv/bin/ty"
+            if not ty or vim.fn.executable(ty) == 0 or not vim.secure.read(config.root_dir) then ty = "ty" end
+            return vim.lsp.rpc.start({ ty, "server" }, dispatchers, { cwd = config.cmd_cwd, env = config.cmd_env })
+          end,
+        },
         basedpyright = {
+          root_dir = type_checker_root "basedpyright",
           before_init = function(_, c)
             if not c.settings then c.settings = {} end
             if not c.settings.python then c.settings.python = {} end
@@ -60,7 +98,7 @@ return {
     "mason-org/mason-lspconfig.nvim",
     optional = true,
     opts = function(_, opts)
-      opts.ensure_installed = require("astrocore").list_insert_unique(opts.ensure_installed, { "basedpyright" })
+      opts.ensure_installed = require("astrocore").list_insert_unique(opts.ensure_installed, { "ty", "basedpyright" })
     end,
   },
   {
@@ -83,8 +121,10 @@ return {
     "WhoIsSethDaniel/mason-tool-installer.nvim",
     optional = true,
     opts = function(_, opts)
-      opts.ensure_installed =
-        require("astrocore").list_insert_unique(opts.ensure_installed, { "basedpyright", "black", "debugpy", "isort" }) -- NOTE: isort disabled
+      opts.ensure_installed = require("astrocore").list_insert_unique(
+        opts.ensure_installed,
+        { "ty", "basedpyright", "black", "debugpy", "isort" }
+      ) -- NOTE: isort disabled
     end,
   },
   {
